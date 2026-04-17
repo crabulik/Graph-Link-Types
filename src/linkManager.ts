@@ -1,7 +1,6 @@
 
-import { ObsidianRenderer, ObsidianLink, LinkPair, GltLink, DataviewLinkType , GltLegendGraphic} from 'src/types';
+import { ObsidianRenderer, ObsidianLink, LinkPair, GltLink, DataviewLinkType , GltLegendGraphic} from './types';
 import { getAPI  } from 'obsidian-dataview';
-import { Text, TextStyle , Graphics, Color}  from 'pixi.js';
 // @ts-ignore
 import extractLinks from 'markdown-link-extractor';
 
@@ -9,8 +8,8 @@ import extractLinks from 'markdown-link-extractor';
 export class LinkManager {
     linksMap: Map<string, GltLink>;
     api = getAPI();
-    currentTheme : string;
-    textColor : string;
+    currentTheme!: string;
+    textColor!: string;
     tagColors: Map<string, GltLegendGraphic>;
     categoricalColors: number[] = [
         0xF44336, // Red
@@ -54,6 +53,44 @@ export class LinkManager {
 
     generateKey(sourceId: string, targetId: string): string {
         return `${sourceId}-${targetId}`;
+    }
+
+    private getPixiRuntime(): any {
+        return (window as any).PIXI ?? (globalThis as any).PIXI ?? null;
+    }
+
+    private createText(text: string, style: Record<string, unknown>): any | null {
+        const pixi = this.getPixiRuntime();
+        if (!pixi?.Text) {
+            return null;
+        }
+        const version = typeof pixi.VERSION === 'string' ? pixi.VERSION : '';
+        const majorVersion = Number.parseInt(version.split('.')[0] ?? '', 10);
+        try {
+            if (Number.isFinite(majorVersion) && majorVersion >= 8) {
+                return new pixi.Text({ text, style });
+            }
+            return new pixi.Text(text, style);
+        } catch (_error) {
+            try {
+                const fallbackText = new pixi.Text(text, style);
+                if (fallbackText?.text === '[object Object]' && text !== '[object Object]') {
+                    fallbackText.destroy?.();
+                    return new pixi.Text({ text, style });
+                }
+                return fallbackText;
+            } catch (_fallbackError) {
+                return null;
+            }
+        }
+    }
+
+    private createGraphics(): any | null {
+        const pixi = this.getPixiRuntime();
+        if (!pixi?.Graphics) {
+            return null;
+        }
+        return new pixi.Graphics();
     }
     
     private detectThemeChange(): void {
@@ -110,10 +147,12 @@ export class LinkManager {
         const key = this.generateKey(obLink.source.id, obLink.target.id);
         const reverseKey = this.generateKey(obLink.target.id, obLink.source.id);
         const pairStatus = (obLink.source.id !== obLink.target.id) && this.linksMap.has(reverseKey) ? LinkPair.Second : LinkPair.None;
+        const metadataLabel = this.getMetadataKeyForLink(obLink.source.id, obLink.target.id);
         const newLink: GltLink = {
             obsidianLink: obLink,
+            metadataLabel,
             pairStatus: pairStatus,
-            pixiText: this.initializeLinkText(renderer, obLink, pairStatus),
+            pixiText: this.initializeLinkText(renderer, obLink, metadataLabel, pairStatus),
             pixiGraphics: tagColors ? this.initializeLinkGraphics(renderer, obLink, tagLegend) : null,
         };
 
@@ -143,7 +182,7 @@ export class LinkManager {
             gltLink.pixiGraphics.destroy();
         }
 
-        let colorKey = gltLink?.pixiText?.text?.replace(/\r?\n/g, "");
+        let colorKey = gltLink?.metadataLabel ?? gltLink?.pixiText?.text?.replace(/\r?\n/g, "");
         if (colorKey) {
             if (this.tagColors.has(colorKey)) {
                 const legendGraphic = this.tagColors.get(colorKey);
@@ -193,6 +232,37 @@ export class LinkManager {
         return link ? link.pairStatus : LinkPair.None;
     }
 
+    private getPairNormalOffset(pairStatus: LinkPair, scale: number): number {
+        if (pairStatus === LinkPair.First) {
+            return 30;
+        }
+        if (pairStatus === LinkPair.Second) {
+            return -30;
+        }
+        return 0;
+    }
+
+    private getPairParallelOffset(pairStatus: LinkPair): number {
+        if (pairStatus === LinkPair.First) {
+            return 16;
+        }
+        if (pairStatus === LinkPair.Second) {
+            return -16;
+        }
+        return 0;
+    }
+
+    private getCanonicalPairAxes(link: ObsidianLink): { nx: number; ny: number; px: number; py: number } {
+        const useForwardOrder = link.source.id.localeCompare(link.target.id) <= 0;
+        const fromX = useForwardOrder ? link.source.x : link.target.x;
+        const fromY = useForwardOrder ? link.source.y : link.target.y;
+        const toX = useForwardOrder ? link.target.x : link.source.x;
+        const toY = useForwardOrder ? link.target.y : link.source.y;
+        const { nx, ny } = this.calculateNormal(fromX, fromY, toX, toY);
+        const { px, py } = this.calculateParallel(fromX, fromY, toX, toY);
+        return { nx, ny, px, py };
+    }
+
     // Update the position of the text on the graph
     updateLinkText(renderer: ObsidianRenderer, link: ObsidianLink, tagNames: boolean): void {
         if (!renderer || !link || !link.source || !link.target) {
@@ -211,12 +281,15 @@ export class LinkManager {
         // Calculate the mid-point of the link
         const midX: number = (link.source.x + link.target.x) / 2;
         const midY: number = (link.source.y + link.target.y) / 2;
+        const { nx, ny, px, py } = this.getCanonicalPairAxes(link);
+        const normalOffset = this.getPairNormalOffset(gltLink?.pairStatus ?? LinkPair.None, renderer.scale);
+        const parallelOffset = this.getPairParallelOffset(gltLink?.pairStatus ?? LinkPair.None);
         // Transform the mid-point coordinates based on the renderer's pan and scale
         const { x, y } = this.getLinkToTextCoordinates(midX, midY, renderer.panX, renderer.panY, renderer.scale);
         if (text && renderer.px && renderer.px.stage && renderer.px.stage.children && renderer.px.stage.children.includes(text)) {
             // Set the position and scale of the text
-            text.x = x;
-            text.y = y;
+            text.x = x + nx * normalOffset + px * parallelOffset;
+            text.y = y + ny * normalOffset + py * parallelOffset;
             text.scale.set(1 / (3 * renderer.nodeScale));
             text.style.fill = this.textColor;
             if (tagNames) {
@@ -247,6 +320,8 @@ export class LinkManager {
         };
         let {nx, ny} = this.calculateNormal(link.source.x, link.source.y, link.target.x, link.target.y);
         let {px, py} = this.calculateParallel(link.source.x, link.source.y, link.target.x, link.target.y);
+        const normalOffset = this.getPairNormalOffset(gltLink?.pairStatus ?? LinkPair.None, renderer.scale);
+        const parallelOffset = this.getPairParallelOffset(gltLink?.pairStatus ?? LinkPair.None);
         
         nx *= 1.5*Math.sqrt(renderer.scale);
         ny *= 1.5*Math.sqrt(renderer.scale);
@@ -261,6 +336,16 @@ export class LinkManager {
         x2 += nx - (link.target.weight/36+1) * px;
         y1 += ny + (link.source.weight/36+1) * py;
         y2 += ny - (link.target.weight/36+1) * py;
+
+        const baseAxes = this.getCanonicalPairAxes(link);
+        const offsetNx = baseAxes.nx * normalOffset;
+        const offsetNy = baseAxes.ny * normalOffset;
+        const offsetPx = baseAxes.px * parallelOffset;
+        const offsetPy = baseAxes.py * parallelOffset;
+        x1 += offsetNx + offsetPx;
+        x2 += offsetNx + offsetPx;
+        y1 += offsetNy + offsetPy;
+        y2 += offsetNy + offsetPy;
       
 
         if (graphics && renderer.px && renderer.px.stage && renderer.px.stage.children && renderer.px.stage.children.includes(graphics)) {
@@ -276,10 +361,9 @@ export class LinkManager {
     }
 
     // Create or update text for a given link
-    private initializeLinkText(renderer: ObsidianRenderer, link: ObsidianLink, pairStatus : LinkPair): Text | null{
-
+    private initializeLinkText(renderer: ObsidianRenderer, link: ObsidianLink, metadataLabel: string | null, pairStatus : LinkPair): any | null{
         // Get the text to display for the link
-        let linkString: string | null = this.getMetadataKeyForLink(link.source.id, link.target.id);
+        let linkString: string | null = metadataLabel;
         if (linkString === null) {
             return null;
         } //doesn't add if link is null
@@ -287,24 +371,17 @@ export class LinkManager {
             linkString = "";
         }
 
-        if (pairStatus === LinkPair.None) {
-
-        } else if (pairStatus === LinkPair.First) {
-            linkString = linkString + "\n\n";
-        } else if (pairStatus === LinkPair.Second) {
-            linkString = "\n\n" + linkString;
-        } else {
-
-        }
-
         // Define the style for the text
-        const textStyle: TextStyle = new TextStyle({
+        const textStyle = {
             fontFamily: 'Arial',
             fontSize: 36,
             fill: this.textColor
-        });
+        };
         // Create new text node
-        const text: Text = new Text(linkString, textStyle);
+        const text = this.createText(linkString, textStyle);
+        if (!text) {
+            return null;
+        }
 
         text.zIndex = 1;
         text.anchor.set(0.5, 0.5);
@@ -318,7 +395,7 @@ export class LinkManager {
     }
 
     // Create or update text for a given link
-    private initializeLinkGraphics(renderer: ObsidianRenderer, link: ObsidianLink, tagLegend: boolean): Graphics | null{
+    private initializeLinkGraphics(renderer: ObsidianRenderer, link: ObsidianLink, tagLegend: boolean): any | null{
 
         // Get the text to display for the link
         let linkString: string | null = this.getMetadataKeyForLink(link.source.id, link.target.id);
@@ -340,7 +417,10 @@ export class LinkManager {
                 this.currentTagColorIndex = (this.currentTagColorIndex + 1) % this.categoricalColors.length;
 
                 // Create and add the label
-                const textL = new Text(linkString, { fontFamily: 'Arial', fontSize: 14, fill: this.textColor });
+                const textL = this.createText(linkString, { fontFamily: 'Arial', fontSize: 14, fill: this.textColor });
+                if (!textL) {
+                    return null;
+                }
                 textL.x = this.xOffset;
                 textL.y = this.yOffset;
                 renderer.px.stage.addChild(textL);
@@ -348,7 +428,10 @@ export class LinkManager {
                     // Calculate the starting x-coordinate for the line, based on the text width
                 const lineStartX = this.xOffset + textL.width + this.spaceBetweenTextAndLine;
 
-                const graphicsL = new Graphics();
+                const graphicsL = this.createGraphics();
+                if (!graphicsL) {
+                    return null;
+                }
                 graphicsL.lineStyle(2, color, 1); // Assuming 'color' is in a PIXI-compatible format
                 graphicsL.moveTo(lineStartX, this.yOffset + (this.lineHeight / 2)); // Start a little below the text
                 graphicsL.lineTo(lineStartX + this.lineLength, this.yOffset + (this.lineHeight / 2)); // 40 pixels wide line
@@ -380,7 +463,10 @@ export class LinkManager {
         }
 
 
-        const graphics = new Graphics();
+        const graphics = this.createGraphics();
+        if (!graphics) {
+            return null;
+        }
         graphics.lineStyle(3/Math.sqrt(renderer.nodeScale), color)
         graphics.zIndex = 0;
         renderer.px.stage.addChild(graphics); // Add the line to the stage
@@ -394,9 +480,58 @@ export class LinkManager {
 
     // Utility function to extract the file path from a Markdown link
     private extractPathFromMarkdownLink(markdownLink: string | unknown): string {
-        const links = extractLinks(markdownLink).links;
-        // The package returns an array of links. Assuming you want the first link.
-        return links.length > 0 ? links[0] : '';
+        if (typeof markdownLink !== 'string') {
+            return '';
+        }
+
+        const match = markdownLink.match(/\[[^\]]*\]\(([^)]+)\)/);
+        if (!match) {
+            return '';
+        }
+
+        const rawPath = match[1].trim();
+        if (!rawPath) {
+            return '';
+        }
+
+        return rawPath
+            .replace(/\.md$/i, '')
+            .split('#', 1)[0]
+            .trim();
+    }
+
+    private extractPathFromWikiLink(wikiLink: string): string {
+        const match = wikiLink.match(/^\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]$/);
+        return match ? match[1].trim() : '';
+    }
+
+    private normalizePath(path: string | undefined | null): string {
+        if (!path) {
+            return '';
+        }
+        return path
+            .trim()
+            .replace(/\\/g, '/')
+            .replace(/\.md$/i, '')
+            .split('#', 1)[0]
+            .trim();
+    }
+
+    private isDataviewArrayLike(value: unknown): value is Iterable<unknown> & { length: number } {
+        return !!value
+            && typeof value === 'object'
+            && typeof (value as { [Symbol.iterator]?: unknown })[Symbol.iterator] === 'function'
+            && typeof (value as { length?: unknown }).length === 'number';
+    }
+
+    private normalizeIterable(value: unknown): unknown[] {
+        if (Array.isArray(value)) {
+            return value;
+        }
+        if (this.isDataviewArrayLike(value)) {
+            return Array.from(value);
+        }
+        return [];
     }
 
     // Method to determine the type of a value, now a class method
@@ -405,10 +540,12 @@ export class LinkManager {
             return DataviewLinkType.WikiLink;
         } else if (typeof value === 'string' && value.includes('](')) {
             return DataviewLinkType.MarkdownLink;
+        } else if (typeof value === 'string' && this.extractPathFromWikiLink(value) !== '') {
+            return DataviewLinkType.WikiLink;
+        } else if (Array.isArray(value) || this.isDataviewArrayLike(value)) {
+            return DataviewLinkType.Array;
         } else if (typeof value === 'string') {
             return DataviewLinkType.String;
-        } else if (Array.isArray(value)) {
-            return DataviewLinkType.Array;
         } else {
             return DataviewLinkType.Other;
         }
@@ -425,8 +562,11 @@ export class LinkManager {
 
     // Get the metadata key for a link between two pages
     private getMetadataKeyForLink(sourceId: string, targetId: string): string | null {
+        const normalizedTargetId = this.normalizePath(targetId);
         const sourcePage: any = this.api.page(sourceId);
-        if (!sourcePage) return null;
+        if (!sourcePage) {
+            return null;
+        }
 
         for (const [key, value] of Object.entries(sourcePage)) {
 			// Skip empty values 
@@ -438,29 +578,41 @@ export class LinkManager {
             switch (valueType) {
                 case DataviewLinkType.WikiLink:
                     // @ts-ignore
-                    if (value.path === targetId) {
+                    if (typeof value === 'string' && this.normalizePath(this.extractPathFromWikiLink(value)) === normalizedTargetId) {
+                        return key;
+                    }
+                    // @ts-ignore
+                    if (this.normalizePath(value.path) === normalizedTargetId) {
                         return key;
                     }
                     break;
                 case DataviewLinkType.MarkdownLink:
-                    if (this.extractPathFromMarkdownLink(value) === targetId) {
+                    if (this.normalizePath(this.extractPathFromMarkdownLink(value)) === normalizedTargetId) {
                         return key;
                     }
                     break;
                 case DataviewLinkType.Array:
-                    // @ts-ignore
-                    for (const item of value) {
-                        if (this.determineDataviewLinkType(item) === DataviewLinkType.WikiLink && item.path === targetId) {
-                            return key;
+                    for (const item of this.normalizeIterable(value)) {
+                        const itemType = this.determineDataviewLinkType(item);
+                        if (itemType === DataviewLinkType.WikiLink) {
+                            const linkPath = typeof item === 'object' && item !== null && 'path' in item
+                                ? this.normalizePath((item as { path?: string }).path)
+                                : '';
+                            if (
+                                (typeof item === 'string' && this.normalizePath(this.extractPathFromWikiLink(item)) === normalizedTargetId)
+                                || linkPath === normalizedTargetId
+                            ) {
+                                return key;
+                            }
                         }
-                        if (this.determineDataviewLinkType(item) === DataviewLinkType.MarkdownLink && this.extractPathFromMarkdownLink(item) === targetId) {
+                        if (itemType === DataviewLinkType.MarkdownLink && this.normalizePath(this.extractPathFromMarkdownLink(item)) === normalizedTargetId) {
                             return key;
                         }
                     }
                     break;
                 default:
-                    //metadata is not a link, return null
-                    return null;
+                    // Skip non-link metadata and keep scanning later keys.
+                    continue;
             }
         }
         return null;
