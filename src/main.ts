@@ -1,7 +1,7 @@
 import { Plugin, Notice , App, PluginSettingTab, Setting} from 'obsidian';
 import { getAPI } from 'obsidian-dataview';
-import { ObsidianRenderer, ObsidianLink} from 'src/types';
-import { LinkManager } from 'src/linkManager';
+import { ObsidianRenderer, ObsidianLink} from './types';
+import { LinkManager } from './linkManager';
 
 export interface GraphLinkTypesPluginSettings {
     tagColors: boolean;
@@ -66,7 +66,7 @@ class GraphLinkTypesSettingTab extends PluginSettingTab {
 
 export default class GraphLinkTypesPlugin extends Plugin {
     
-    settings: GraphLinkTypesPluginSettings;
+    settings!: GraphLinkTypesPluginSettings;
     api = getAPI();
     currentRenderer: ObsidianRenderer | null = null;
     animationFrameId: number | null = null;

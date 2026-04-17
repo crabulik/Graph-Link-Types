@@ -1,5 +1,5 @@
 
-import { ObsidianRenderer, ObsidianLink, LinkPair, GltLink, DataviewLinkType , GltLegendGraphic} from 'src/types';
+import { ObsidianRenderer, ObsidianLink, LinkPair, GltLink, DataviewLinkType , GltLegendGraphic} from './types';
 import { getAPI  } from 'obsidian-dataview';
 import { Text, TextStyle , Graphics, Color}  from 'pixi.js';
 // @ts-ignore
@@ -9,8 +9,8 @@ import extractLinks from 'markdown-link-extractor';
 export class LinkManager {
     linksMap: Map<string, GltLink>;
     api = getAPI();
-    currentTheme : string;
-    textColor : string;
+    currentTheme!: string;
+    textColor!: string;
     tagColors: Map<string, GltLegendGraphic>;
     categoricalColors: number[] = [
         0xF44336, // Red
@@ -399,16 +399,40 @@ export class LinkManager {
         return links.length > 0 ? links[0] : '';
     }
 
+    private extractPathFromWikiLink(wikiLink: string): string {
+        const match = wikiLink.match(/^\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]$/);
+        return match ? match[1].trim() : '';
+    }
+
+    private isDataviewArrayLike(value: unknown): value is Iterable<unknown> & { length: number } {
+        return !!value
+            && typeof value === 'object'
+            && typeof (value as { [Symbol.iterator]?: unknown })[Symbol.iterator] === 'function'
+            && typeof (value as { length?: unknown }).length === 'number';
+    }
+
+    private normalizeIterable(value: unknown): unknown[] {
+        if (Array.isArray(value)) {
+            return value;
+        }
+        if (this.isDataviewArrayLike(value)) {
+            return Array.from(value);
+        }
+        return [];
+    }
+
     // Method to determine the type of a value, now a class method
     private determineDataviewLinkType(value: any): DataviewLinkType {
         if (typeof value === 'object' && value !== null && 'path' in value) {
             return DataviewLinkType.WikiLink;
         } else if (typeof value === 'string' && value.includes('](')) {
             return DataviewLinkType.MarkdownLink;
+        } else if (typeof value === 'string' && this.extractPathFromWikiLink(value) !== '') {
+            return DataviewLinkType.WikiLink;
+        } else if (Array.isArray(value) || this.isDataviewArrayLike(value)) {
+            return DataviewLinkType.Array;
         } else if (typeof value === 'string') {
             return DataviewLinkType.String;
-        } else if (Array.isArray(value)) {
-            return DataviewLinkType.Array;
         } else {
             return DataviewLinkType.Other;
         }
@@ -438,6 +462,10 @@ export class LinkManager {
             switch (valueType) {
                 case DataviewLinkType.WikiLink:
                     // @ts-ignore
+                    if (typeof value === 'string' && this.extractPathFromWikiLink(value) === targetId) {
+                        return key;
+                    }
+                    // @ts-ignore
                     if (value.path === targetId) {
                         return key;
                     }
@@ -448,19 +476,22 @@ export class LinkManager {
                     }
                     break;
                 case DataviewLinkType.Array:
-                    // @ts-ignore
-                    for (const item of value) {
-                        if (this.determineDataviewLinkType(item) === DataviewLinkType.WikiLink && item.path === targetId) {
-                            return key;
+                    for (const item of this.normalizeIterable(value)) {
+                        const itemType = this.determineDataviewLinkType(item);
+                        if (itemType === DataviewLinkType.WikiLink) {
+                            // @ts-ignore
+                            if ((typeof item === 'string' && this.extractPathFromWikiLink(item) === targetId) || item.path === targetId) {
+                                return key;
+                            }
                         }
-                        if (this.determineDataviewLinkType(item) === DataviewLinkType.MarkdownLink && this.extractPathFromMarkdownLink(item) === targetId) {
+                        if (itemType === DataviewLinkType.MarkdownLink && this.extractPathFromMarkdownLink(item) === targetId) {
                             return key;
                         }
                     }
                     break;
                 default:
-                    //metadata is not a link, return null
-                    return null;
+                    // Skip non-link metadata and keep scanning later keys.
+                    continue;
             }
         }
         return null;
