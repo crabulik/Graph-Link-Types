@@ -1,6 +1,6 @@
 import { Plugin, Notice , App, PluginSettingTab, Setting} from 'obsidian';
 import { getAPI } from 'obsidian-dataview';
-import { ObsidianRenderer, ObsidianLink} from './types';
+import { ObsidianRenderer, ObsidianLink, ObsidianNode } from './types';
 import { LinkManager } from './linkManager';
 
 export interface GraphLinkTypesPluginSettings {
@@ -70,6 +70,7 @@ export default class GraphLinkTypesPlugin extends Plugin {
     api = getAPI();
     currentRenderer: ObsidianRenderer | null = null;
     animationFrameId: number | null = null;
+    updateTick = 0;
     linkManager = new LinkManager();
     indexReady = false;
 
@@ -103,6 +104,8 @@ export default class GraphLinkTypesPlugin extends Plugin {
             }
         }));
 
+        void this.handleLayoutChange();
+
     }
 
     async loadSettings() {
@@ -111,6 +114,66 @@ export default class GraphLinkTypesPlugin extends Plugin {
 
     async saveSettings() {
         await this.saveData(this.settings);
+    }
+
+    private getPreferredNodeLabel(nodeId: string): string | null {
+        const page: any = this.api?.page(nodeId);
+        if (!page) {
+            return null;
+        }
+
+        const graphLabel = page.graph_label;
+        if (typeof graphLabel === 'string' && graphLabel.trim().length > 0) {
+            return graphLabel.trim();
+        }
+
+        return null;
+    }
+
+    private updateNodeLabel(node: ObsidianNode | undefined): void {
+        if (!node?.text || typeof node.text !== 'object') {
+            return;
+        }
+
+        if (typeof node.text.__gltOriginalText !== 'string' && typeof node.text.text === 'string') {
+            node.text.__gltOriginalText = node.text.text;
+        }
+
+        const preferredLabel = this.getPreferredNodeLabel(node.id);
+        const fallbackLabel = typeof node.text.__gltOriginalText === 'string' ? node.text.__gltOriginalText : node.text.text;
+        const nextLabel = preferredLabel ?? fallbackLabel;
+
+        if (typeof nextLabel === 'string' && node.text.text !== nextLabel) {
+            node.text.text = nextLabel;
+        }
+    }
+
+    private getRendererNodes(renderer: ObsidianRenderer): ObsidianNode[] {
+        const candidates = [
+            renderer.nodes,
+            (renderer as any).data?.nodes,
+            (renderer as any).engine?.nodes,
+            (renderer as any).worker?.nodes,
+            (renderer as any).simulator?.nodes,
+        ];
+
+        for (const candidate of candidates) {
+            if (Array.isArray(candidate)) {
+                return candidate as ObsidianNode[];
+            }
+        }
+
+        const dedupedNodes = new Map<string, ObsidianNode>();
+        renderer.links.forEach((link: ObsidianLink) => {
+            if (link.source?.id && !dedupedNodes.has(link.source.id)) {
+                dedupedNodes.set(link.source.id, link.source);
+            }
+            if (link.target?.id && !dedupedNodes.has(link.target.id)) {
+                dedupedNodes.set(link.target.id, link.target);
+            }
+        });
+
+        return Array.from(dedupedNodes.values());
     }
 
     // Find the first valid graph renderer in the workspace
@@ -179,12 +242,17 @@ export default class GraphLinkTypesPlugin extends Plugin {
             }
             return;
         }
+        if (this.animationFrameId !== null) {
+            cancelAnimationFrame(this.animationFrameId);
+            this.animationFrameId = null;
+        }
         const renderer : ObsidianRenderer = this.currentRenderer;
+        this.updateTick = 0;
         // Remove existing text from the graph.
         this.linkManager.destroyMap(renderer);
 
         // Call the function to update positions in the next animation frame.
-        requestAnimationFrame(this.updatePositions.bind(this));
+        this.animationFrameId = requestAnimationFrame(this.updatePositions.bind(this));
     }
 
 
@@ -197,14 +265,19 @@ export default class GraphLinkTypesPlugin extends Plugin {
         }
 
         const renderer: ObsidianRenderer = this.currentRenderer;
+        const rendererNodes = this.getRendererNodes(renderer);
 
-        let updateMap = false;
+        this.updateTick += 1;
+        const updateMap = this.updateTick === 1 || this.updateTick % 10 === 0;
 
-        if (this.animationFrameId && this.animationFrameId % 10 == 0) {
-            updateMap = true;
-            // Update link manager with the current frame's links
+        if (updateMap) {
+            // Update link manager with the current frame's links.
             this.linkManager.removeLinks(renderer, renderer.links);
         }
+
+        rendererNodes.forEach((node) => {
+            this.updateNodeLabel(node);
+        });
         
         // For each link in the graph, update the position of its text.
         renderer.links.forEach((link: ObsidianLink) => {
@@ -228,12 +301,13 @@ export default class GraphLinkTypesPlugin extends Plugin {
         return renderer 
             && renderer.px 
             && renderer.px.stage 
-            && renderer.panX
-            && renderer.panY
+            && typeof renderer.panX === 'number'
+            && typeof renderer.panY === 'number'
+            && typeof renderer.scale === 'number'
+            && typeof renderer.nodeScale === 'number'
             && typeof renderer.px.stage.addChild === 'function' 
             && typeof renderer.px.stage.removeChild === 'function'
             && Array.isArray(renderer.links);
     }
 
 }
-

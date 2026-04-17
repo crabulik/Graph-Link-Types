@@ -27,9 +27,26 @@ related:: [[Research Document]]
 
 GraphLinkTypes will display "related" on the link in the graph view.
 
+### Node Labels
+
+If a note contains a `graph_label` property, Graph Link Types will use that value for the node label in the graph. If `graph_label` is not present, the original Obsidian node label is preserved.
+
+Example:
+
+```markdown
+---
+graph_label: ABC Gold Aggregate
+uses_dimension:
+  - "[DimNomenclature](Dimensions/DimSku)"
+---
+```
+
+In the graph view, this note's node will be rendered as `ABC Gold Aggregate`.
+
 ## Features
 - Dynamically rendered link types in Obsidian's graph view.
 - Custom text display for each link based on metadata.
+- Optional node label override using the `graph_label` property.
 - Efficient updating and rendering using PIXI.js.
 
 
@@ -51,9 +68,15 @@ GraphLinkTypes will display "related" on the link in the graph view.
 
 3. **Create GitHub release**
    ```bash
+   gh repo set-default <your-github-username>/Graph-Link-Types
    gh release create <new-version> \
      --title "v<new-version>" \
      --notes "Your release notes here"
+   ```
+
+4. **Upload plugin assets** (required for BRAT installation)
+   ```bash
+   gh release upload <new-version> main.js manifest.json styles.css
    ```
 
 > `npm version` automatically syncs `manifest.json` and `versions.json` via the `version-bump.mjs` script.
@@ -63,4 +86,3 @@ Interested in contributing to the development of Graph Link Types? Check out the
 
 ## Milestone Goals
 Stay updated with our progress and future plans by checking our [Milestone Goals](https://github.com/natefrisch01/Graph-Link-Types/milestones).
-

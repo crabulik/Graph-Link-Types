@@ -1,5 +1,3 @@
-import { Text , Graphics}  from 'pixi.js';
-
 export interface ObsidianRenderer {
     px: {
         stage: {
@@ -10,30 +8,29 @@ export interface ObsidianRenderer {
         };
     };
     links: any[];
+    nodes?: ObsidianNode[];
     nodeScale: number;
     panX: number;
     panY: number;
     scale: number;
 }
 
+export interface ObsidianNode {
+    id: string;
+    text: any;
+    [key: string]: any;
+}
+
 export interface ObsidianLink {
-    source: {
-        id: string;
+    source: ObsidianNode & {
         x: number;
         y: number;
         weight: number;
-        text: {
-            alpha: number;
-        }
     };
-    target: {
-        id: string;
+    target: ObsidianNode & {
         x: number;
         y: number;
         weight: number;
-        text: {
-            alpha: number;
-        }
     };
 }
 
@@ -55,14 +52,15 @@ export enum LinkPair {
 
 export interface GltLink {
     obsidianLink: ObsidianLink;
+    metadataLabel: string | null;
     pairStatus: LinkPair;
-    pixiText: Text | null;
-    pixiGraphics: Graphics | null;
+    pixiText: any | null;
+    pixiGraphics: any | null;
 }
 
 export interface GltLegendGraphic {
     color: number;
-    legendText: Text;
-    legendGraphics: Graphics;
+    legendText: any;
+    legendGraphics: any;
     nUsing: number;
 }
